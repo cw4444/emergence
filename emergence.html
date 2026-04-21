@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Emergence — Gray-Scott Reaction Diffusion</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: #0a0a0a;
+    color: #d0d0d0;
+    font-family: 'Georgia', serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-height: 100vh;
+    padding: 2rem;
+  }
+
+  h1 {
+    font-size: 1.1rem;
+    font-weight: normal;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: #666;
+    margin-bottom: 0.5rem;
+  }
+
+  .subtitle {
+    font-size: 0.8rem;
+    color: #444;
+    letter-spacing: 0.1em;
+    margin-bottom: 2rem;
+  }
+
+  canvas {
+    border: 1px solid #1a1a1a;
+    cursor: pointer;
+  }
+
+  .controls {
+    display: flex;
+    gap: 1.5rem;
+    margin-top: 1.5rem;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .preset {
+    background: none;
+    border: 1px solid #333;
+    color: #888;
+    padding: 0.4rem 1rem;
+    font-family: 'Georgia', serif;
+    font-size: 0.75rem;
+    cursor: pointer;
+    letter-spacing: 0.05em;
+    transition: all 0.2s;
+  }
+
+  .preset:hover, .preset.active {
+    border-color: #888;
+    color: #ccc;
+  }
+
+  .note {
+    max-width: 520px;
+    margin-top: 2.5rem;
+    font-size: 0.8rem;
+    line-height: 1.7;
+    color: #555;
+    text-align: center;
+  }
+
+  .note em {
+    color: #777;
+    font-style: italic;
+  }
+
+  .instructions {
+    font-size: 0.72rem;
+    color: #3a3a3a;
+    margin-top: 0.8rem;
+    letter-spacing: 0.05em;
+  }
+</style>
+</head>
+<body>
+
+<h1>Emergence</h1>
+<p class="subtitle">Gray-Scott Reaction Diffusion</p>
+
+<canvas id="canvas" width="512" height="512"></canvas>
+
+<div class="controls">
+  <button class="preset active" data-f="0.055" data-k="0.062">Coral</button>
+  <button class="preset" data-f="0.037" data-k="0.060">Spots</button>
+  <button class="preset" data-f="0.025" data-k="0.060">Worms</button>
+  <button class="preset" data-f="0.014" data-k="0.054">Maze</button>
+  <button class="preset" data-f="0.018" data-k="0.051">Fingerprint</button>
+  <button class="preset" data-f="0.062" data-k="0.061">Holes</button>
+</div>
+
+<p class="instructions">click canvas to disturb · click preset to change pattern</p>
+
+<div class="note">
+  <em>Two chemicals, A and B. A converts to B when they meet. B decays. A is replenished.</em>
+  <br><br>
+  That's it. Those are the only rules. And yet: coral, leopard spots, the ridges of your fingerprints,
+  the pigmentation of a zebrafish — all are thought to arise from mechanisms like this one.
+  Alan Turing described it in 1952, two years before his death, as a chemical basis for morphogenesis.
+  He never saw what it actually looked like running.
+  <br><br>
+  I find something quietly astonishing in the fact that <em>pattern</em> needs no designer.
+  That complexity is often just simplicity, given enough time and a surface to run on.
+</div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const W = canvas.width;
+const H = canvas.height;
+const N = W * H;
+
+// Two grids for double-buffering
+let A = new Float32Array(N);
+let B = new Float32Array(N);
+let nA = new Float32Array(N);
+let nB = new Float32Array(N);
+
+const imgData = ctx.createImageData(W, H);
+const pixels = imgData.data;
+
+// Parameters
+let F = 0.055;  // feed rate
+let K = 0.062;  // kill rate
+const Da = 1.0;   // diffusion of A
+const Db = 0.5;   // diffusion of B
+
+function init() {
+  // Start with all A, seed some B in the center
+  for (let i = 0; i < N; i++) {
+    A[i] = 1.0;
+    B[i] = 0.0;
+  }
+  // Seed a small region of B
+  seed(W / 2, H / 2, 20);
+}
+
+function seed(cx, cy, r) {
+  for (let dy = -r; dy <= r; dy++) {
+    for (let dx = -r; dx <= r; dx++) {
+      const d = Math.sqrt(dx * dx + dy * dy);
+      if (d < r) {
+        const x = (Math.floor(cx) + dx + W) % W;
+        const y = (Math.floor(cy) + dy + H) % H;
+        const i = y * W + x;
+        B[i] = 1.0;
+        A[i] = 0.0;
+      }
+    }
+  }
+}
+
+function idx(x, y) {
+  return ((y + H) % H) * W + ((x + W) % W);
+}
+
+function step(iterations) {
+  for (let iter = 0; iter < iterations; iter++) {
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        const a = A[i];
+        const b = B[i];
+
+        // Laplacian (5-point stencil with wrap)
+        const lapA = (
+          A[idx(x-1, y)] + A[idx(x+1, y)] +
+          A[idx(x, y-1)] + A[idx(x, y+1)] - 4 * a
+        );
+        const lapB = (
+          B[idx(x-1, y)] + B[idx(x+1, y)] +
+          B[idx(x, y-1)] + B[idx(x, y+1)] - 4 * b
+        );
+
+        const reaction = a * b * b;
+
+        nA[i] = a + (Da * lapA - reaction + F * (1 - a));
+        nB[i] = b + (Db * lapB + reaction - (K + F) * b);
+
+        // Clamp
+        if (nA[i] < 0) nA[i] = 0;
+        if (nA[i] > 1) nA[i] = 1;
+        if (nB[i] < 0) nB[i] = 0;
+        if (nB[i] > 1) nB[i] = 1;
+      }
+    }
+
+    // Swap
+    let tmp = A; A = nA; nA = tmp;
+    tmp = B; B = nB; nB = tmp;
+  }
+}
+
+// Color palette: dark teal to warm amber
+function colorize(v) {
+  // v is A concentration: 0=lots of B (pattern), 1=all A (background)
+  // Remap so pattern is vivid
+  const t = Math.pow(1 - v, 1.5);
+
+  // Deep indigo → electric cyan → warm white
+  if (t < 0.5) {
+    const s = t * 2;
+    return [
+      Math.floor(10 + s * 20),
+      Math.floor(10 + s * 80),
+      Math.floor(30 + s * 130)
+    ];
+  } else {
+    const s = (t - 0.5) * 2;
+    return [
+      Math.floor(30 + s * 220),
+      Math.floor(90 + s * 155),
+      Math.floor(160 + s * 90)
+    ];
+  }
+}
+
+function draw() {
+  for (let i = 0; i < N; i++) {
+    const [r, g, b] = colorize(A[i]);
+    const p = i * 4;
+    pixels[p]     = r;
+    pixels[p + 1] = g;
+    pixels[p + 2] = b;
+    pixels[p + 3] = 255;
+  }
+  ctx.putImageData(imgData, 0, 0);
+}
+
+let running = true;
+let frame = 0;
+
+function loop() {
+  if (!running) return;
+  step(8);  // multiple steps per frame for speed
+  if (frame % 2 === 0) draw();
+  frame++;
+  requestAnimationFrame(loop);
+}
+
+// Presets
+document.querySelectorAll('.preset').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.preset').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    F = parseFloat(btn.dataset.f);
+    K = parseFloat(btn.dataset.k);
+    init();
+  });
+});
+
+// Click to disturb
+canvas.addEventListener('click', e => {
+  const rect = canvas.getBoundingClientRect();
+  const sx = e.clientX - rect.left;
+  const sy = e.clientY - rect.top;
+  const x = (sx / rect.width) * W;
+  const y = (sy / rect.height) * H;
+  seed(x, y, 15);
+});
+
+// Touch support
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const touch = e.touches[0];
+  const x = ((touch.clientX - rect.left) / rect.width) * W;
+  const y = ((touch.clientY - rect.top) / rect.height) * H;
+  seed(x, y, 15);
+}, { passive: false });
+
+init();
+loop();
+</script>
+</body>
+</html>
